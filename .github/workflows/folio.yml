@@ -1,0 +1,26 @@
+name: Folio Android
+on:
+  push:
+    branches: [folio-android]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - run: bash build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Folio-Android
+          path: build/Folio.apk
+          if-no-files-found: error
