@@ -39,10 +39,11 @@ class Copies:ContentProvider(){
 }
 data class Item(val id:String,val name:String,val folder:String,val source:String,val date:Long){
  val ext get()=name.substringAfterLast('.',"").lowercase()
- fun uri()=Uri.parse("content://jp.ichan.folio.copies/$id").buildUpon().appendPath(name).build()
+ fun uri()=Uri.parse("content://jp.ichan.folio.v11.copies/$id").buildUpon().appendPath(name).build()
 }
 class Main:Activity(){
  val pref by lazy{getSharedPreferences("library",0)}
+ val imports=Executors.newSingleThreadExecutor()
  val work=Executors.newSingleThreadExecutor()
  val items=mutableListOf<Item>()
  val folders=mutableSetOf<String>()
@@ -57,7 +58,7 @@ class Main:Activity(){
  var folder=""
  var query=""
  var current:Item?=null
- var generation=0
+ @Volatile var generation=0
  var player:VideoView?=null
  var export:Item?=null
  var busy=false
@@ -94,18 +95,20 @@ class Main:Activity(){
  Intent.ACTION_SEND->listOfNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
  Intent.ACTION_SEND_MULTIPLE->intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
  else->emptyList()
- }.filter{it.scheme=="content"&&it.authority!="jp.ichan.folio.copies"}
+ }.filter{it.scheme=="content"&&it.authority!="jp.ichan.folio.v11.copies"}
  if(incoming.isNotEmpty()){intent=Intent();importFiles(incoming)}
  else pref.getString("tree",null)?.let{scan(Uri.parse(it),true)}
  }
+ var onClose:(()->Unit)?=null
  fun reset(){
+ onClose?.invoke();onClose=null
  generation++
  player?.stopPlayback();player=null
  root.removeAllViews();root.setBackgroundColor(bg)
  }
  override fun onBackPressed(){when{current!=null->home();folder!=""||query!=""->{folder="";query="";home()};else->super.onBackPressed()}}
  override fun onPause(){player?.pause();super.onPause()}
- override fun onDestroy(){generation++;player?.stopPlayback();work.shutdown();super.onDestroy()}
+ override fun onDestroy(){onClose?.invoke();onClose=null;generation++;player?.stopPlayback();imports.shutdown();work.shutdown();super.onDestroy()}
  fun home(){
  reset();current=null
  val grid=pref.getBoolean("grid",false)
@@ -115,6 +118,7 @@ class Main:Activity(){
  put(btn(if(grid)"List" else "Grid"){pref.edit().putBoolean("grid",!grid).apply();home()},-2,-2,0f,3)
  put(btn("Settings"){settings()},-2)
  })
+ root.put(btn("Open document",true){pick()},-1,dp(52),0f,4)
  root.put(label(if(folder=="")"My files" else "‹  $folder",24,ink,true).apply{setOnClickListener{folder="";home()}})
  val search=EditText(this).apply{hint="Search files";setText(query);setSingleLine();setTextColor(ink);setHintTextColor(muted);background=card(paper);setPadding(dp(16),0,dp(16),0)}
  root.put(search,-1,dp(48),0f,4)
@@ -205,6 +209,9 @@ class Main:Activity(){
  4->choose("Move to",listOf("My files")+folders.toList()){change(f,f.copy(folder=if(it==0)"" else folders.elementAt(it-1)));home()}
  5->AlertDialog.Builder(this).setMessage("Remove this local copy? Your original will be kept.").setPositiveButton("Remove"){_,_->home();items.remove(f);File(filesDir,f.id).delete();save();home()}.setNegativeButton("Cancel",null).show()
  }}}
+ fun pick(){
+ startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true),1)
+ }
  fun add(){
  if(busy)return toast("Import in progress")
  choose("Add to Folio",listOf("Files","Photos and videos","Music and audio","Import folder","Connect folder","New folder")){i->
@@ -228,7 +235,7 @@ class Main:Activity(){
  fun scan(tree:Uri,linked:Boolean){
  val known=items.map{it.source}.toSet()
  busy=true
- work.execute{
+ imports.execute{
  val paths=mutableListOf<Uri>()
  val visited=mutableSetOf<String>()
  fun walk(id:String,depth:Int){
@@ -252,16 +259,18 @@ class Main:Activity(){
  busy=true
  val dest=folder
  toast("Importing "+uris.size+" file(s)…")
- work.execute{
+ imports.execute{
  val added=mutableListOf<Item>()
  for(u in uris){
  val id=UUID.randomUUID().toString()
  val out=File(filesDir,id)
  runCatching{
  require(u.scheme=="content")
- val n=contentResolver.query(u,arrayOf(OC.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0) else null}?:"File"
- contentResolver.openInputStream(u)!!.use{input->out.outputStream().use{o->input.copyTo(o)}}
- added.add(Item(id,n.replace("/","-"),dest,u.toString(),System.currentTimeMillis()))
+ val n=runCatching{contentResolver.query(u,null,null,null,null)?.use{val col=it.getColumnIndex(OC.DISPLAY_NAME);if(col>=0&&it.moveToFirst())it.getString(col) else null}}.getOrNull()?.trim()?.takeIf{it.isNotBlank()}?:u.lastPathSegment?.substringAfterLast('/')?:"File"
+ contentResolver.openInputStream(u)!!.use{input->out.outputStream().use{o->input.copyTo(o,131072)}}
+ val name=runCatching{detect(out,n)}.getOrDefault(n)
+ require(out.length()>0)
+ added.add(Item(id,name.replace("/","-"),dest,u.toString(),System.currentTimeMillis()))
  }.onFailure{out.delete()}
  }
  runOnUiThread{
@@ -305,6 +314,19 @@ class Main:Activity(){
  video.setVideoPath(file.path)
  return
  }
+ val office=ext in "docx docm dotx dotm pptx pptm ppsx ppsm potx potm xlsx xlsm xltx xltm ods zip".split(" ")
+ var cached:Preview?=null
+ var cachedIndex=-1
+ var cachedBitmap:Bitmap?=null
+ var titles=listOf<String>()
+ var textMode=false
+ var reader:Office?=null
+ onClose={work.execute{reader?.close()}}
+ val status=label("",13,muted,true)
+ status.gravity=17
+ if(office||pdf)root.put(status)
+ val presentation=ext in "pptx pptm ppsx ppsm potx potm".split(" ")
+ val spreadsheet=ext in "xlsx xlsm xltx xltm".split(" ")
  val control=box(true)
  val count=btn("1 / 1"){}
  val prev=btn("‹"){}.apply{contentDescription="Previous page"}
@@ -313,15 +335,23 @@ class Main:Activity(){
  fun render(){
  val ticket=++generation
  val requested=index
+ val asText=textMode
  stage.removeAllViews()
  stage.addView(ProgressBar(this),FrameLayout.LayoutParams(dp(48),dp(48),17))
  work.execute{
- var pages=1
+ if(ticket!=generation)return@execute
+ var pages=total
+ var preview:Preview?=null
  var str=""
  var bitmap:Bitmap?=null
  var font:Typeface?=null
  val result=runCatching{
  when{
+ cachedIndex==requested&&(office||pdf||image)->{
+ preview=cached
+ bitmap=if(asText)null else cachedBitmap
+ if(presentation&&!asText&&bitmap==null)bitmap=slide(preview!!,reader!!.zip)
+ }
  pdf->ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_READ_ONLY).use{fd->PdfRenderer(fd).use{doc->
  pages=doc.pageCount
  doc.openPage(requested.coerceIn(0,pages-1)).use{page->
@@ -330,10 +360,14 @@ class Main:Activity(){
  }
  }}
  image->bitmap=ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)){decoder,info,_->decoder.setTargetSampleSize(maxOf(1,(maxOf(info.size.width,info.size.height)+2999)/3000))}
- ext in "docx docm dotx pptx pptm ppsx ppsm potx potm xlsx xlsm xltx ods zip".split(" ")->Office(file,ext).use{o->
- pages=if(ext=="zip")1 else o.pages.size
- require(pages>0)
- str=o.page(requested.coerceIn(0,pages-1))
+ office->{
+ val o=reader?:Office(file,ext).also{reader=it}
+ pages=o.pages.size
+ require(pages>0){"No slides or sheets found"}
+ titles=o.labels.toList()
+ val d=o.read(requested.coerceIn(0,pages-1))
+ preview=d
+ if(presentation&&!asText&&d.parts.isNotEmpty())bitmap=slide(d,o.zip)
  }
  ext=="otf"||ext=="ttf"->{font=Typeface.createFromFile(file);str="Aa Bb Cc Dd Ee Ff Gg Hh Ii Jj Kk Ll Mm Nn Oo Pp Qq Rr Ss Tt Uu Vv Ww Xx Yy Zz\n\n0123456789\n\nதமிழ் எழுத்துகள்\n\nThe quick brown fox jumps over the lazy dog."}
  else->{
@@ -350,13 +384,21 @@ class Main:Activity(){
  if(ticket!=generation||isDestroyed)return@runOnUiThread
  stage.removeAllViews()
  if(result.isFailure){
- stage.addView(box().apply{put(label("Folio couldn’t preview this file.",18,ink,true));put(btn("Open with another app",true){external(current!!,false)})})
+ stage.addView(box().apply{put(label("${when(result.exceptionOrNull()){is SecurityException->"Locked document. Open an unlocked copy.";is java.util.zip.ZipException->"The file is damaged or encrypted.";else->"Cannot read this file. Try selecting the original again."}}",18,ink,true));put(btn("Open with another app",true){external(current!!,false)})})
  return@runOnUiThread
  }
  total=pages;index=requested.coerceIn(0,total-1)
  if(remember)pref.edit().putInt(key,index).apply()
+ cachedIndex=index;cached=preview;cachedBitmap=bitmap
+ status.text=(titles.getOrNull(index)?:if(pdf)"Page "+(index+1) else ext.uppercase())+"   ·   "+(zoom*100).toInt()+"%  "+(preview?.note?:"")
  count.text="${index+1} / $total"
  prev.isEnabled=index>0;next.isEnabled=index+1<total
+ val doc=preview
+ if(doc!=null&&bitmap==null){
+ if(doc.parts.isEmpty()&&doc.rows.isEmpty())stage.addView(btn("No readable content · Open with"){external(current!!,false)})
+ else stage.addView(if(spreadsheet)grid(doc,zoom) else document(file,doc,zoom))
+ return@runOnUiThread
+ }
  val scroll=ScrollView(this)
  val across=HorizontalScrollView(this)
  stage.addView(scroll)
@@ -385,11 +427,12 @@ class Main:Activity(){
  }
  prev.setOnClickListener{if(index>0){index--;render()}}
  next.setOnClickListener{if(index+1<total){index++;render()}}
- count.setOnClickListener{input("Go to page or sheet", (index+1).toString()){val n=it.toIntOrNull()?:0;if(n in 1..total){index=n-1;render()}}}
+ count.setOnClickListener{if(spreadsheet&&titles.isNotEmpty())choose("Worksheets",titles){index=it;render()} else input("Go to page or sheet", (index+1).toString()){val n=it.toIntOrNull()?:0;if(n in 1..total){index=n-1;render()}}}
  control.put(prev,dp(45));control.put(count,0,-2,1f);control.put(next,dp(45))
  control.put(btn("−"){zoom=maxOf(.5f,zoom-.25f);render()},dp(46))
  control.put(btn("+"){zoom=minOf(4f,zoom+.25f);render()},dp(46))
  if(pdf)control.put(btn("◐"){inverted=!inverted;render()}.apply{contentDescription="Invert PDF colors"},dp(45))
- stage.post{if(current?.id==f.id)render()}
+ if(presentation)control.put(btn("Aa"){textMode=!textMode;render()}.apply{contentDescription="Toggle slide and text view"},dp(48))
+ stage.addOnLayoutChangeListener{_,l,_,r,_,ol,_,orr,_->if(r-l>0&&r-l!=orr-ol&&current?.id==f.id)render()}
  }
 }

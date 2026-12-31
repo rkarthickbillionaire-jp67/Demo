@@ -1,10 +1,10 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="jp.ichan.folio" android:versionCode="1" android:versionName="1.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="jp.ichan.folio.v11" android:versionCode="2" android:versionName="1.1">
 <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35"/>
-<application android:allowBackup="false" android:icon="@drawable/folio" android:label="Folio" android:theme="@android:style/Theme.Material.Light.NoActionBar">
-<activity android:name=".Main" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize">
+<application android:allowBackup="false" android:icon="@drawable/folio" android:label="Folio 1.1" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+<activity android:name="jp.ichan.folio.Main" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize">
 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
 <intent-filter><action android:name="android.intent.action.VIEW"/><action android:name="android.intent.action.SEND"/><action android:name="android.intent.action.SEND_MULTIPLE"/><category android:name="android.intent.category.DEFAULT"/><data android:scheme="content" android:mimeType="*/*"/></intent-filter>
 <intent-filter><action android:name="android.intent.action.SEND"/><action android:name="android.intent.action.SEND_MULTIPLE"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="*/*"/></intent-filter>
 </activity>
-<provider android:name=".Copies" android:authorities="jp.ichan.folio.copies" android:grantUriPermissions="true" android:exported="false"/>
+<provider android:name="jp.ichan.folio.Copies" android:authorities="jp.ichan.folio.v11.copies" android:grantUriPermissions="true" android:exported="false"/>
 </application></manifest>

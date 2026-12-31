@@ -27,3 +27,18 @@ jobs:
           name: Folio-Android
           path: build/Folio.apk
           if-no-files-found: error
+      - name: Prepare viewer fixtures
+        run: |
+          python3 -m venv build/venv
+          build/venv/bin/pip install python-docx python-pptx openpyxl reportlab pillow
+          build/venv/bin/python tests/fixtures.py
+          echo "GRADLE_HOME=$(dirname "$(dirname "$(readlink -f "$(command -v gradle)")")")" >> "$GITHUB_ENV"
+          echo "PATH=$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH" >> "$GITHUB_ENV"
+          sudo chown "$(id -u)" /dev/kvm
+      - name: Test all four viewers on Android
+        timeout-minutes: 9
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          arch: x86_64
+          script: bash tests/device.sh
