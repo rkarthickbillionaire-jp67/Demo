@@ -2,7 +2,8 @@
 set -euo pipefail
 export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
 sdk="$ANDROID_HOME/platforms/android-35/android.jar"
-lib="${GRADLE_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v gradle)")")")}/lib"
+if [[ -z "${GRADLE_HOME:-}" || ! -e "$GRADLE_HOME/lib/kotlin-stdlib-2.0.20.jar" ]]; then GRADLE_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v gradle)")")")"; fi
+lib="$GRADLE_HOME/lib"
 out=build
 mkdir -p "$out"
 java -cp "$lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-reflect -no-stdlib -jvm-target 1.8 -classpath "$sdk:$lib/kotlin-stdlib-2.0.20.jar" app/src/main/java -d "$out/app.jar"
